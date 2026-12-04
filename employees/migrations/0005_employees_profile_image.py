@@ -6,13 +6,13 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('employees', '0004_remove_employees_address_remove_employees_city_and_more'),
+        ("employees", "0004_remove_employees_address_remove_employees_city_and_more"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='employees',
-            name='profile_image',
-            field=models.ImageField(blank=True, null=True, upload_to='profile_images/'),
+            model_name="employees",
+            name="profile_image",
+            field=models.ImageField(blank=True, null=True, upload_to="profile_images/"),
         ),
     ]

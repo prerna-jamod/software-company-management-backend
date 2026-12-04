@@ -7,113 +7,163 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('employees', '0003_employees_address_employees_city_and_more'),
+        ("employees", "0003_employees_address_employees_city_and_more"),
     ]
 
     operations = [
         migrations.RemoveField(
-            model_name='employees',
-            name='address',
+            model_name="employees",
+            name="address",
         ),
         migrations.RemoveField(
-            model_name='employees',
-            name='city',
+            model_name="employees",
+            name="city",
         ),
         migrations.RemoveField(
-            model_name='employees',
-            name='date_of_birth',
+            model_name="employees",
+            name="date_of_birth",
         ),
         migrations.RemoveField(
-            model_name='employees',
-            name='first_name',
+            model_name="employees",
+            name="first_name",
         ),
         migrations.RemoveField(
-            model_name='employees',
-            name='gender',
+            model_name="employees",
+            name="gender",
         ),
         migrations.RemoveField(
-            model_name='employees',
-            name='github_id',
+            model_name="employees",
+            name="github_id",
         ),
         migrations.RemoveField(
-            model_name='employees',
-            name='last_name',
+            model_name="employees",
+            name="last_name",
         ),
         migrations.RemoveField(
-            model_name='employees',
-            name='marital_status',
+            model_name="employees",
+            name="marital_status",
         ),
         migrations.RemoveField(
-            model_name='employees',
-            name='mobile_number',
+            model_name="employees",
+            name="mobile_number",
         ),
         migrations.RemoveField(
-            model_name='employees',
-            name='nationality',
+            model_name="employees",
+            name="nationality",
         ),
         migrations.RemoveField(
-            model_name='employees',
-            name='office_location',
+            model_name="employees",
+            name="office_location",
         ),
         migrations.RemoveField(
-            model_name='employees',
-            name='skype_id',
+            model_name="employees",
+            name="skype_id",
         ),
         migrations.RemoveField(
-            model_name='employees',
-            name='slack_id',
+            model_name="employees",
+            name="slack_id",
         ),
         migrations.RemoveField(
-            model_name='employees',
-            name='state',
+            model_name="employees",
+            name="state",
         ),
         migrations.RemoveField(
-            model_name='employees',
-            name='username',
+            model_name="employees",
+            name="username",
         ),
         migrations.RemoveField(
-            model_name='employees',
-            name='working_days',
+            model_name="employees",
+            name="working_days",
         ),
         migrations.RemoveField(
-            model_name='employees',
-            name='zip_code',
+            model_name="employees",
+            name="zip_code",
         ),
         migrations.CreateModel(
-            name='EmployeeAccountAccess',
+            name="EmployeeAccountAccess",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('email', models.EmailField(blank=True, max_length=254)),
-                ('slack_id', models.CharField(blank=True, max_length=150)),
-                ('skype_id', models.CharField(blank=True, max_length=150)),
-                ('github_id', models.CharField(blank=True, max_length=150)),
-                ('employee', models.OneToOneField(on_delete=django.db.models.deletion.CASCADE, related_name='account_access', to='employees.employees')),
+                (
+                    "id",
+                    models.BigAutoField(
+                        auto_created=True,
+                        primary_key=True,
+                        serialize=False,
+                        verbose_name="ID",
+                    ),
+                ),
+                ("email", models.EmailField(blank=True, max_length=254)),
+                ("slack_id", models.CharField(blank=True, max_length=150)),
+                ("skype_id", models.CharField(blank=True, max_length=150)),
+                ("github_id", models.CharField(blank=True, max_length=150)),
+                (
+                    "employee",
+                    models.OneToOneField(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="account_access",
+                        to="employees.employees",
+                    ),
+                ),
             ],
         ),
         migrations.CreateModel(
-            name='EmployeePersonalInfo',
+            name="EmployeePersonalInfo",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('mobile_number', models.CharField(blank=True, max_length=15)),
-                ('date_of_birth', models.DateField(blank=True, null=True)),
-                ('marital_status', models.CharField(blank=True, max_length=30)),
-                ('gender', models.CharField(blank=True, max_length=30)),
-                ('nationality', models.CharField(blank=True, max_length=100)),
-                ('address', models.TextField(blank=True)),
-                ('city', models.CharField(blank=True, max_length=100)),
-                ('state', models.CharField(blank=True, max_length=100)),
-                ('zip_code', models.CharField(blank=True, max_length=10)),
-                ('employee', models.OneToOneField(on_delete=django.db.models.deletion.CASCADE, related_name='personal_info', to='employees.employees')),
+                (
+                    "id",
+                    models.BigAutoField(
+                        auto_created=True,
+                        primary_key=True,
+                        serialize=False,
+                        verbose_name="ID",
+                    ),
+                ),
+                ("mobile_number", models.CharField(blank=True, max_length=15)),
+                ("date_of_birth", models.DateField(blank=True, null=True)),
+                ("marital_status", models.CharField(blank=True, max_length=30)),
+                ("gender", models.CharField(blank=True, max_length=30)),
+                ("nationality", models.CharField(blank=True, max_length=100)),
+                ("address", models.TextField(blank=True)),
+                ("city", models.CharField(blank=True, max_length=100)),
+                ("state", models.CharField(blank=True, max_length=100)),
+                ("zip_code", models.CharField(blank=True, max_length=10)),
+                (
+                    "employee",
+                    models.OneToOneField(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="personal_info",
+                        to="employees.employees",
+                    ),
+                ),
             ],
         ),
         migrations.CreateModel(
-            name='EmployeeProfessionalInfo',
+            name="EmployeeProfessionalInfo",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('username', models.CharField(blank=True, max_length=100, null=True, unique=True)),
-                ('working_days', models.JSONField(blank=True, default=list)),
-                ('office_location', models.CharField(blank=True, max_length=150)),
-                ('employee', models.OneToOneField(on_delete=django.db.models.deletion.CASCADE, related_name='professional_info', to='employees.employees')),
+                (
+                    "id",
+                    models.BigAutoField(
+                        auto_created=True,
+                        primary_key=True,
+                        serialize=False,
+                        verbose_name="ID",
+                    ),
+                ),
+                (
+                    "username",
+                    models.CharField(
+                        blank=True, max_length=100, null=True, unique=True
+                    ),
+                ),
+                ("working_days", models.JSONField(blank=True, default=list)),
+                ("office_location", models.CharField(blank=True, max_length=150)),
+                (
+                    "employee",
+                    models.OneToOneField(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="professional_info",
+                        to="employees.employees",
+                    ),
+                ),
             ],
         ),
     ]

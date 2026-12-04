@@ -6,13 +6,22 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('employees', '0010_notification'),
+        ("employees", "0010_notification"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='employees',
-            name='role',
-            field=models.CharField(choices=[('Employee', 'Employee'), ('HR', 'HR'), ('Team Leader', 'Team Leader'), ('Admin', 'Admin')], default='Employee', max_length=20),
+            model_name="employees",
+            name="role",
+            field=models.CharField(
+                choices=[
+                    ("Employee", "Employee"),
+                    ("HR", "HR"),
+                    ("Team Leader", "Team Leader"),
+                    ("Admin", "Admin"),
+                ],
+                default="Employee",
+                max_length=20,
+            ),
         ),
     ]

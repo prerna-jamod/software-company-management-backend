@@ -1,18 +1,27 @@
 import os
 import json
 
-from django.db import transaction
-from django.db.models import Q
+from django.db import IntegrityError, transaction
+from django.db.models import Count, Q
 
 from django.utils import timezone
+from datetime import datetime, time, timedelta
 from django.utils.dateparse import parse_date
 from django.shortcuts import get_object_or_404
 
 from rest_framework import status
-from rest_framework.decorators import api_view, parser_classes
+from rest_framework.decorators import api_view, parser_classes, permission_classes
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.parsers import MultiPartParser, FormParser
 from rest_framework.response import Response
 from rest_framework.pagination import PageNumberPagination
+from decimal import Decimal, InvalidOperation
+import csv
+from django.http import HttpResponse
+
+from .models import Payroll
+from .serializers import PayrollSerializer
+
 
 from .models import (
     Employees,
@@ -21,7 +30,10 @@ from .models import (
     EmployeeDocument,
     EmployeeAccountAccess,
     EmployeeAttendance,
+    BreakLog,
+    EmployeeLeaveBalance,
     EmployeeLeave,
+    LeaveType,
     Holiday,
     Notification,
 )
@@ -32,9 +44,9 @@ from .serializers import (
     EmployeeProfessionalInfoSerializer,
     EmployeeAccountAccessSerializer,
     EmployeeAttendanceSerializer,
-     EmployeeLeaveSerializer,
+    EmployeeLeaveSerializer,
+    EmployeeLeaveBalanceSerializer,
 )
-
 
 # --------------------------------------------------
 # FILE VALIDATION
@@ -66,6 +78,7 @@ def validate_upload(uploaded_file, allowed_extensions, max_size):
 # PAGINATION
 # --------------------------------------------------
 
+
 class EmployeePagination(PageNumberPagination):
     page_size = 10
     page_size_query_param = "page_size"
@@ -88,6 +101,7 @@ def get_paginated_employees(request, employees):
 # --------------------------------------------------
 # CREATE EMPLOYEE / GET ALL EMPLOYEES
 # --------------------------------------------------
+
 
 @api_view(["GET", "POST"])
 @parser_classes([MultiPartParser, FormParser])
@@ -172,9 +186,7 @@ def employee_list(request):
 
     except (TypeError, json.JSONDecodeError):
         working_days = [
-            day.strip()
-            for day in working_days_input.split(",")
-            if day.strip()
+            day.strip() for day in working_days_input.split(",") if day.strip()
         ]
 
     professional_data = {
@@ -228,9 +240,7 @@ def employee_list(request):
             employee_serializer.is_valid(raise_exception=True)
             employee = employee_serializer.save()
 
-            personal_serializer = EmployeePersonalInfoSerializer(
-                data=personal_data
-            )
+            personal_serializer = EmployeePersonalInfoSerializer(data=personal_data)
             personal_serializer.is_valid(raise_exception=True)
 
             EmployeePersonalInfo.objects.create(
@@ -248,9 +258,7 @@ def employee_list(request):
                 **professional_serializer.validated_data,
             )
 
-            account_serializer = EmployeeAccountAccessSerializer(
-                data=account_data
-            )
+            account_serializer = EmployeeAccountAccessSerializer(data=account_data)
             account_serializer.is_valid(raise_exception=True)
 
             EmployeeAccountAccess.objects.create(
@@ -289,6 +297,7 @@ def employee_list(request):
 # --------------------------------------------------
 # FILTER EMPLOYEES
 # --------------------------------------------------
+
 
 @api_view(["GET"])
 def employee_filter(request):
@@ -345,11 +354,10 @@ def employee_filter(request):
 # OFFICE EMPLOYEES
 # --------------------------------------------------
 
+
 @api_view(["GET"])
 def office_employees(request):
-    employees = Employees.objects.filter(
-        employee_type__iexact="Office"
-    ).order_by("-id")
+    employees = Employees.objects.filter(employee_type__iexact="Office").order_by("-id")
 
     return get_paginated_employees(request, employees)
 
@@ -357,6 +365,7 @@ def office_employees(request):
 # --------------------------------------------------
 # REMOTE EMPLOYEES
 # --------------------------------------------------
+
 
 @api_view(["GET"])
 def remote_employees(request):
@@ -372,6 +381,7 @@ def remote_employees(request):
 # --------------------------------------------------
 # GET / UPDATE / DELETE ONE EMPLOYEE
 # --------------------------------------------------
+
 
 @api_view(["GET", "PUT", "PATCH", "DELETE"])
 @parser_classes([MultiPartParser, FormParser])
@@ -460,30 +470,33 @@ def employee_detail(request, employee_id):
 # POST: Create a record
 # --------------------------------------------------
 
+
 @api_view(["GET", "POST"])
 def employee_attendance(request, employee_id):
 
     employee = get_object_or_404(Employees, id=employee_id)
 
     if request.method == "GET":
-        records = EmployeeAttendance.objects.filter(
-            employee=employee
-        ).order_by("-attendance_date")
+        records = EmployeeAttendance.objects.filter(employee=employee).order_by(
+            "-attendance_date"
+        )
 
         serializer = EmployeeAttendanceSerializer(
             records,
             many=True,
         )
 
-        return Response({
-            "employee": {
-                "id": employee.id,
-                "name": employee.name,
-                "email": employee.email,
-            },
-            "count": records.count(),
-            "attendance": serializer.data,
-        })
+        return Response(
+            {
+                "employee": {
+                    "id": employee.id,
+                    "name": employee.name,
+                    "email": employee.email,
+                },
+                "count": records.count(),
+                "attendance": serializer.data,
+            }
+        )
 
     serializer = EmployeeAttendanceSerializer(data=request.data)
 
@@ -518,45 +531,907 @@ def employee_attendance(request, employee_id):
 
 
 # --------------------------------------------------
-# EMPLOYEE LEAVE LIST / CREATE
-# Automatically notifies all HR employees on leave application
+# LEAVE PERMISSION HELPER
 # --------------------------------------------------
+
+
+def get_current_employee(request):
+    if not request.user.is_authenticated:
+        return None
+
+    user_email = getattr(request.user, "email", None)
+
+    if not user_email:
+        return None
+
+    return Employees.objects.filter(email__iexact=user_email).first()
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def work_status(request):
+
+    employee = get_current_employee(request)
+
+    if not employee:
+        return Response(
+            {"message": "Employee profile not found"}, status=status.HTTP_404_NOT_FOUND
+        )
+
+    # Find currently active attendance
+    attendance = (
+        EmployeeAttendance.objects.filter(
+            employee=employee, check_in_at__isnull=False, check_out_at__isnull=True
+        )
+        .order_by("-check_in_at")
+        .first()
+    )
+
+    if not attendance:
+        return Response(
+            {
+                "status": "not_checked_in",
+                "is_checked_in": False,
+                "is_on_break": False,
+                "working_seconds": 0,
+                "working_hours": 0,
+                "target_seconds": 28800,
+                "eight_hours_completed": False,
+                "attendance": None,
+            }
+        )
+
+    now = timezone.now()
+
+    # Calculate total elapsed time
+    elapsed_seconds = int((now - attendance.check_in_at).total_seconds())
+
+    completed_break_seconds = 0
+    active_break = None
+
+    break_logs = attendance.break_logs.all()
+
+    for break_log in break_logs:
+
+        if break_log.ended_at:
+            completed_break_seconds += break_log.duration_seconds or int(
+                (break_log.ended_at - break_log.started_at).total_seconds()
+            )
+
+        else:
+            active_break = break_log
+
+    active_break_seconds = 0
+
+    if active_break:
+        active_break_seconds = max(
+            0, int((now - active_break.started_at).total_seconds())
+        )
+
+    working_seconds = max(
+        0, elapsed_seconds - completed_break_seconds - active_break_seconds
+    )
+
+    return Response(
+        {
+            "status": "on_break" if active_break else "working",
+            "is_checked_in": True,
+            "is_on_break": bool(active_break),
+            "working_seconds": working_seconds,
+            "working_hours": round(working_seconds / 3600, 2),
+            "target_seconds": 28800,
+            "eight_hours_completed": working_seconds >= 28800,
+            "active_break": (
+                {
+                    "id": active_break.id,
+                    "reason": active_break.reason,
+                    "started_at": active_break.started_at,
+                    "expected_duration_minutes": (
+                        active_break.expected_duration_minutes
+                    ),
+                }
+                if active_break
+                else None
+            ),
+            "attendance": {
+                "id": attendance.id,
+                "check_in_at": attendance.check_in_at,
+                "attendance_date": attendance.attendance_date,
+            },
+        }
+    )
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def clock_in(request):
+
+    employee = get_current_employee(request)
+
+    if not employee:
+        return Response(
+            {"message": "Employee profile not found"}, status=status.HTTP_404_NOT_FOUND
+        )
+
+    latitude = request.data.get("latitude")
+    longitude = request.data.get("longitude")
+    address = request.data.get("address", "")
+
+    # Location is mandatory
+    if latitude is None or longitude is None:
+        return Response(
+            {"message": "GPS location is required for Clock In."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    try:
+        latitude = Decimal(str(latitude))
+        longitude = Decimal(str(longitude))
+
+        if not latitude.is_finite() or not longitude.is_finite():
+            raise InvalidOperation
+
+        if not (-90 <= latitude <= 90):
+            raise InvalidOperation
+
+        if not (-180 <= longitude <= 180):
+            raise InvalidOperation
+
+    except (InvalidOperation, ValueError, TypeError):
+        return Response(
+            {"message": "Valid latitude and longitude are required."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    now = timezone.now()
+    today = timezone.localdate()
+
+    with transaction.atomic():
+
+        # Prevent Clock In if an older shift is still active
+        active_attendance = EmployeeAttendance.objects.filter(
+            employee=employee, check_in_at__isnull=False, check_out_at__isnull=True
+        ).first()
+
+        if active_attendance:
+            return Response(
+                {
+                    "message": "You already have an active work session.",
+                    "attendance_id": active_attendance.id,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Only one Clock In record per day
+        existing_attendance = EmployeeAttendance.objects.filter(
+            employee=employee, attendance_date=today
+        ).first()
+
+        if existing_attendance:
+            return Response(
+                {
+                    "message": "You have already used Clock In today.",
+                    "attendance_id": existing_attendance.id,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            attendance = EmployeeAttendance.objects.create(
+                employee=employee,
+                attendance_date=today,
+                check_in=timezone.localtime(now).time(),
+                check_in_at=now,
+                check_in_latitude=latitude,
+                check_in_longitude=longitude,
+                check_in_address=address,
+                status="On Time",
+            )
+
+        except IntegrityError:
+            return Response(
+                {"message": "Attendance record already exists for today."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+    return Response(
+        {
+            "message": "Clock In successful.",
+            "status": "working",
+            "attendance": {
+                "id": attendance.id,
+                "clock_in_at": attendance.check_in_at,
+                "latitude": str(attendance.check_in_latitude),
+                "longitude": str(attendance.check_in_longitude),
+                "address": attendance.check_in_address,
+            },
+        },
+        status=status.HTTP_201_CREATED,
+    )
+
+
+# --------------------------------------------------
+# START BREAK / RESUME WORK API
+# POST: action=start or action=end
+# --------------------------------------------------
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def manage_break(request):
+
+    employee = get_current_employee(request)
+
+    if not employee:
+        return Response(
+            {"message": "Employee profile not found."}, status=status.HTTP_404_NOT_FOUND
+        )
+
+    action = request.data.get("action", "").strip().lower()
+    now = timezone.now()
+
+    if action not in ["start", "end"]:
+        return Response(
+            {"message": "Action must be start or end."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    with transaction.atomic():
+
+        attendance = (
+            EmployeeAttendance.objects.select_for_update()
+            .filter(
+                employee=employee, check_in_at__isnull=False, check_out_at__isnull=True
+            )
+            .order_by("-check_in_at")
+            .first()
+        )
+
+        if not attendance:
+            return Response(
+                {"message": "Please Clock In first."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        active_break = (
+            BreakLog.objects.filter(attendance=attendance, ended_at__isnull=True)
+            .order_by("-started_at")
+            .first()
+        )
+
+        # START BREAK
+        if action == "start":
+
+            if active_break:
+                return Response(
+                    {"message": "You are already on a break."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            reason = request.data.get("reason", "").strip()
+
+            allowed_reasons = dict(BreakLog.BREAK_CHOICES)
+
+            if reason not in allowed_reasons:
+                return Response(
+                    {
+                        "message": "Invalid break reason.",
+                        "allowed_reasons": list(allowed_reasons.keys()),
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            other_reason = request.data.get("other_reason", "").strip()
+
+            if reason == "Other" and not other_reason:
+                return Response(
+                    {"message": "Please specify the other break reason."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            expected_duration = request.data.get("expected_duration_minutes")
+
+            if expected_duration not in [None, ""]:
+                try:
+                    expected_duration = int(expected_duration)
+
+                    if expected_duration <= 0:
+                        raise ValueError
+
+                except (ValueError, TypeError):
+                    return Response(
+                        {
+                            "message": (
+                                "Expected duration must be "
+                                "a positive number of minutes."
+                            )
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+            else:
+                expected_duration = None
+
+            break_log = BreakLog.objects.create(
+                attendance=attendance,
+                reason=reason,
+                other_reason=other_reason,
+                expected_duration_minutes=expected_duration,
+                started_at=now,
+            )
+
+            return Response(
+                {
+                    "message": "Break started successfully.",
+                    "status": "on_break",
+                    "break": {
+                        "id": break_log.id,
+                        "reason": break_log.reason,
+                        "other_reason": break_log.other_reason,
+                        "started_at": break_log.started_at,
+                        "expected_duration_minutes": (
+                            break_log.expected_duration_minutes
+                        ),
+                    },
+                },
+                status=status.HTTP_201_CREATED,
+            )
+
+        # END BREAK / RESUME WORK
+        if not active_break:
+            return Response(
+                {"message": "No active break found."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        duration_seconds = max(0, int((now - active_break.started_at).total_seconds()))
+
+        active_break.ended_at = now
+        active_break.duration_seconds = duration_seconds
+
+        active_break.save(update_fields=["ended_at", "duration_seconds"])
+
+        attendance.break_minutes = attendance.break_minutes + duration_seconds // 60
+
+        attendance.save(update_fields=["break_minutes"])
+
+        return Response(
+            {
+                "message": "Break ended. Work resumed successfully.",
+                "status": "working",
+                "break": {
+                    "id": active_break.id,
+                    "reason": active_break.reason,
+                    "started_at": active_break.started_at,
+                    "ended_at": active_break.ended_at,
+                    "duration_seconds": duration_seconds,
+                    "duration_minutes": round(duration_seconds / 60, 2),
+                },
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+# --------------------------------------------------
+# CLOCK OUT API
+# POST: Complete attendance and calculate overtime
+# --------------------------------------------------
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def clock_out(request):
+
+    employee = get_current_employee(request)
+
+    if not employee:
+        return Response(
+            {"message": "Employee profile not found."}, status=status.HTTP_404_NOT_FOUND
+        )
+
+    latitude = request.data.get("latitude")
+    longitude = request.data.get("longitude")
+    address = request.data.get("address", "")
+
+    # GPS location is mandatory
+    if latitude is None or longitude is None:
+        return Response(
+            {"message": "GPS location is required for Clock Out."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    try:
+        latitude = Decimal(str(latitude))
+        longitude = Decimal(str(longitude))
+
+        if not latitude.is_finite() or not longitude.is_finite():
+            raise InvalidOperation
+
+        if not (-90 <= latitude <= 90):
+            raise InvalidOperation
+
+        if not (-180 <= longitude <= 180):
+            raise InvalidOperation
+
+    except (InvalidOperation, ValueError, TypeError):
+        return Response(
+            {"message": "Valid latitude and longitude are required."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    now = timezone.now()
+
+    def format_duration(seconds):
+        hours = seconds // 3600
+        minutes = (seconds % 3600) // 60
+        remaining_seconds = seconds % 60
+
+        return f"{hours:02d}:" f"{minutes:02d}:" f"{remaining_seconds:02d}"
+
+    with transaction.atomic():
+
+        # Find and lock active attendance
+        attendance = (
+            EmployeeAttendance.objects.select_for_update()
+            .filter(
+                employee=employee, check_in_at__isnull=False, check_out_at__isnull=True
+            )
+            .order_by("-check_in_at")
+            .first()
+        )
+
+        if not attendance:
+            return Response(
+                {"message": "No active work session found. Please Clock In first."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Automatically end any active break
+        break_logs = list(
+            BreakLog.objects.select_for_update()
+            .filter(attendance=attendance)
+            .order_by("started_at")
+        )
+
+        for break_log in break_logs:
+
+            if break_log.ended_at is None:
+
+                duration_seconds = max(
+                    0, int((now - break_log.started_at).total_seconds())
+                )
+
+                break_log.ended_at = now
+                break_log.duration_seconds = duration_seconds
+
+                break_log.save(update_fields=["ended_at", "duration_seconds"])
+
+        # Calculate total break duration
+        total_break_seconds = sum(
+            (
+                break_log.duration_seconds
+                or int((break_log.ended_at - break_log.started_at).total_seconds())
+            )
+            for break_log in break_logs
+        )
+
+        # Calculate total session duration
+        total_session_seconds = max(
+            0, int((now - attendance.check_in_at).total_seconds())
+        )
+
+        # Actual working time = session - breaks
+        actual_working_seconds = max(0, total_session_seconds - total_break_seconds)
+
+        # Regular working time is maximum 8 hours
+        regular_working_seconds = min(actual_working_seconds, 8 * 60 * 60)
+
+        # Extra working time is overtime
+        overtime_seconds = max(0, actual_working_seconds - (8 * 60 * 60))
+
+        # Save final attendance record
+        attendance.check_out_at = now
+        attendance.check_out = timezone.localtime(now).time()
+
+        attendance.check_out_latitude = latitude
+        attendance.check_out_longitude = longitude
+        attendance.check_out_address = str(address).strip()
+
+        attendance.total_working_seconds = actual_working_seconds
+        attendance.break_minutes = total_break_seconds // 60
+
+        attendance.save(
+            update_fields=[
+                "check_out_at",
+                "check_out",
+                "check_out_latitude",
+                "check_out_longitude",
+                "check_out_address",
+                "total_working_seconds",
+                "break_minutes",
+            ]
+        )
+
+    return Response(
+        {
+            "message": "Clock Out successful. Attendance completed.",
+            "status": "completed",
+            "attendance": {
+                "id": attendance.id,
+                "attendance_date": attendance.attendance_date,
+                "clock_in_at": attendance.check_in_at,
+                "clock_out_at": attendance.check_out_at,
+                "total_session_seconds": total_session_seconds,
+                "total_session_duration": format_duration(total_session_seconds),
+                "total_break_seconds": total_break_seconds,
+                "total_break_duration": format_duration(total_break_seconds),
+                "actual_working_seconds": actual_working_seconds,
+                "actual_working_duration": format_duration(actual_working_seconds),
+                "regular_working_seconds": regular_working_seconds,
+                "regular_working_duration": format_duration(regular_working_seconds),
+                "overtime_seconds": overtime_seconds,
+                "overtime_duration": format_duration(overtime_seconds),
+                "working_hours": round(actual_working_seconds / 3600, 2),
+                "overtime_hours": round(overtime_seconds / 3600, 2),
+                "eight_hours_completed": (actual_working_seconds >= 28800),
+                "location": {
+                    "latitude": str(latitude),
+                    "longitude": str(longitude),
+                    "address": attendance.check_out_address,
+                },
+            },
+        },
+        status=status.HTTP_200_OK,
+    )
+
+
+def is_hr_or_admin(request):
+    user = request.user
+
+    if not user.is_authenticated:
+        return False
+
+    if user.is_staff or user.is_superuser:
+        return True
+
+    user_email = getattr(user, "email", None)
+
+    if not user_email:
+        return False
+
+    return Employees.objects.filter(
+        email__iexact=user_email, role__in=["HR", "Admin"]
+    ).exists()
+
+
+def get_leave_type_name(leave):
+    leave_type = LeaveType.objects.filter(code=leave.leave_type).first()
+
+    return leave_type.name if leave_type else leave.leave_type
+
+
+# --------------------------------------------------
+# GET ALL ACTIVE LEAVE TYPES
+# --------------------------------------------------
+
+
+@api_view(["GET"])
+def leave_types(request):
+
+    types = LeaveType.objects.filter(is_active=True).order_by("id")
+
+    data = [
+        {
+            "code": item.code,
+            "name": item.name,
+            "annual_entitlement": float(item.annual_entitlement),
+            "color": item.color,
+        }
+        for item in types
+    ]
+
+    return Response(
+        {
+            "count": len(data),
+            "leave_types": data,
+        }
+    )
+
+
+# --------------------------------------------------
+# GET INDIVIDUAL EMPLOYEE LEAVE BALANCE
+# --------------------------------------------------
+# --------------------------------------------------
+# GET INDIVIDUAL EMPLOYEE LEAVE BALANCE
+# --------------------------------------------------
+
+
+@api_view(["GET"])
+def employee_leave_balance(request, employee_id):
+
+    employee = get_object_or_404(Employees, id=employee_id)
+
+    active_types = LeaveType.objects.filter(is_active=True).order_by("id")
+
+    leave_data = []
+
+    with transaction.atomic():
+
+        for leave_type in active_types:
+
+            balance, created = EmployeeLeaveBalance.objects.get_or_create(
+                employee=employee,
+                leave_type=leave_type.code,
+                defaults={
+                    "allocated_days": leave_type.annual_entitlement,
+                    "used_days": 0,
+                },
+            )
+
+            entitlement_value = format(leave_type.annual_entitlement.normalize(), "f")
+
+            leave_data.append(
+                {
+                    "code": leave_type.code,
+                    "name": leave_type.name,
+                    "balance": float(balance.remaining_days),
+                    "granted": float(balance.allocated_days),
+                    "used": float(balance.used_days),
+                    "entitlement": f"{entitlement_value}/year*",
+                    "color": leave_type.color,
+                }
+            )
+
+    return Response(leave_data, status=status.HTTP_200_OK)
+
+
+# --------------------------------------------------
+# GET ALL EMPLOYEE LEAVE BALANCES
+# HR / ADMIN ONLY
+# --------------------------------------------------
+
+# --------------------------------------------------
+# GET ALL EMPLOYEE LEAVE BALANCES
+# HR / ADMIN ONLY
+# --------------------------------------------------
+
+
+@api_view(["GET"])
+def all_employee_leave_balances(request):
+
+    if not is_hr_or_admin(request):
+        return Response(
+            {"error": "Only HR/Admin can view all employee leave balances."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    active_types = LeaveType.objects.filter(is_active=True)
+
+    with transaction.atomic():
+
+        employees = Employees.objects.all()
+
+        for employee in employees:
+
+            for leave_type in active_types:
+
+                EmployeeLeaveBalance.objects.get_or_create(
+                    employee=employee,
+                    leave_type=leave_type.code,
+                    defaults={
+                        "allocated_days": leave_type.annual_entitlement,
+                        "used_days": 0,
+                    },
+                )
+
+    balances = EmployeeLeaveBalance.objects.select_related("employee").order_by(
+        "employee__name", "leave_type"
+    )
+
+    serializer = EmployeeLeaveBalanceSerializer(balances, many=True)
+
+    return Response(
+        {
+            "count": balances.count(),
+            "balances": serializer.data,
+        },
+        status=status.HTTP_200_OK,
+    )
+
+
+# --------------------------------------------------
+# CREATE / UPDATE EMPLOYEE LEAVE ALLOCATION
+# HR / ADMIN ONLY
+# --------------------------------------------------
+
+
+@api_view(["POST", "PATCH"])
+def manage_employee_leave_balance(request, employee_id):
+
+    if not is_hr_or_admin(request):
+        return Response(
+            {"error": "Only HR/Admin can manage leave balances."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    employee = get_object_or_404(Employees, id=employee_id)
+
+    balances_data = request.data.get("balances")
+
+    if not isinstance(balances_data, list) or not balances_data:
+        return Response(
+            {"error": "Send a non-empty balances list."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    # Get active leave types dynamically from database.
+
+    allowed_types = set(
+        LeaveType.objects.filter(is_active=True).values_list("code", flat=True)
+    )
+
+    seen_types = set()
+    validated_items = []
+
+    # Validate all entries before updating anything.
+
+    for item in balances_data:
+
+        if not isinstance(item, dict):
+            return Response(
+                {"error": "Each balance entry must be an object."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        leave_type = item.get("leave_type")
+        allocated_value = item.get("allocated_days")
+
+        if leave_type not in allowed_types:
+            return Response(
+                {"error": f"Invalid or inactive leave type: {leave_type}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if leave_type in seen_types:
+            return Response(
+                {"error": f"Duplicate leave type: {leave_type}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        seen_types.add(leave_type)
+
+        try:
+            allocated_days = Decimal(str(allocated_value))
+        except (InvalidOperation, TypeError, ValueError):
+            return Response(
+                {"error": f"Invalid allocated_days for {leave_type}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if (
+            not allocated_days.is_finite()
+            or allocated_days < 0
+            or allocated_days * 2 != (allocated_days * 2).to_integral_value()
+        ):
+            return Response(
+                {
+                    "error": (
+                        "Allocation must be non-negative " "and in 0.5-day increments."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        validated_items.append((leave_type, allocated_days))
+
+    # Update all balances atomically.
+
+    with transaction.atomic():
+
+        employee = Employees.objects.select_for_update().get(id=employee_id)
+
+        existing_balances = {
+            balance.leave_type: balance
+            for balance in (
+                EmployeeLeaveBalance.objects.select_for_update().filter(
+                    employee=employee, leave_type__in=seen_types
+                )
+            )
+        }
+
+        # Validate existing used leaves.
+
+        for leave_type, allocated_days in validated_items:
+
+            balance = existing_balances.get(leave_type)
+
+            if balance and allocated_days < balance.used_days:
+                return Response(
+                    {
+                        "error": (
+                            f"{leave_type} allocation cannot be less "
+                            f"than already used leaves "
+                            f"({balance.used_days})."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        updated_balances = []
+
+        for leave_type, allocated_days in validated_items:
+
+            balance = existing_balances.get(leave_type)
+
+            if balance is None:
+
+                balance = EmployeeLeaveBalance.objects.create(
+                    employee=employee,
+                    leave_type=leave_type,
+                    allocated_days=allocated_days,
+                    used_days=0,
+                )
+
+            else:
+
+                balance.allocated_days = allocated_days
+
+                balance.save(update_fields=["allocated_days", "updated_at"])
+
+            updated_balances.append(balance)
+
+    serializer = EmployeeLeaveBalanceSerializer(updated_balances, many=True)
+
+    return Response(
+        {
+            "message": "Employee leave balances updated successfully.",
+            "employee_id": employee.id,
+            "employee_name": employee.name,
+            "balances": serializer.data,
+        },
+        status=status.HTTP_200_OK,
+    )
+
+
+# --------------------------------------------------
+# EMPLOYEE LEAVE LIST / CREATE
+# GET: Employee leave history
+# POST: Apply for leave
+# --------------------------------------------------
+
 
 @api_view(["GET", "POST"])
 def employee_leave_list(request, employee_id):
+
     employee = get_object_or_404(Employees, id=employee_id)
 
-    # GET: List employee leaves
-    if request.method == "GET":
-        leaves = EmployeeLeave.objects.filter(
-            employee=employee
-        ).order_by("-applied_date", "-id")
+    # GET: Employee leave history
 
-        leave_status = request.query_params.get(
-            "status", ""
-        ).strip()
+    if request.method == "GET":
+
+        leaves = EmployeeLeave.objects.filter(employee=employee).order_by(
+            "-applied_date", "-id"
+        )
+
+        leave_status = request.query_params.get("status", "").strip()
 
         if leave_status:
+
             allowed_statuses = [
-                "Pending", "Approved", "Rejected"
+                "Pending",
+                "Approved",
+                "Rejected",
             ]
 
             if leave_status not in allowed_statuses:
                 return Response(
-                    {
-                        "error": (
-                            "Invalid status. Use Pending, "
-                            "Approved, or Rejected."
-                        )
-                    },
+                    {"error": "Use Pending, Approved, or Rejected."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
             leaves = leaves.filter(status=leave_status)
 
         serializer = EmployeeLeaveSerializer(
-            leaves,
-            many=True,
+            leaves, many=True, context={"employee": employee}
         )
 
         return Response(
@@ -570,18 +1445,18 @@ def employee_leave_list(request, employee_id):
         )
 
     # POST: Apply for leave
-    serializer = EmployeeLeaveSerializer(data=request.data)
+
+    serializer = EmployeeLeaveSerializer(
+        data=request.data, context={"employee": employee}
+    )
 
     if not serializer.is_valid():
-        return Response(
-            serializer.errors,
-            status=status.HTTP_400_BAD_REQUEST,
-        )
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
     with transaction.atomic():
+
         leave = serializer.save(employee=employee)
 
-        # Notify HR, Team Leader and Admin
         recipients = Employees.objects.filter(
             role__in=["HR", "Team Leader", "Admin"]
         ).exclude(id=employee.id)
@@ -592,7 +1467,9 @@ def employee_leave_list(request, employee_id):
                 sender_name=employee.name,
                 title="Leave Request",
                 message=(
-                    f"{employee.name} has applied for leave."
+                    f"{employee.name} has applied for "
+                    f"{get_leave_type_name(leave)} "
+                    f"from {leave.start_date} to {leave.end_date}."
                 ),
                 category="Leaves",
             )
@@ -604,29 +1481,53 @@ def employee_leave_list(request, employee_id):
 
     return Response(
         {
-            "message": "Leave request created successfully.",
-            "leave": EmployeeLeaveSerializer(leave).data,
+            "message": "Leave request submitted successfully.",
+            "leave": EmployeeLeaveSerializer(
+                leave, context={"employee": employee}
+            ).data,
             "notifications_created": len(notifications),
         },
         status=status.HTTP_201_CREATED,
     )
 
+
 # --------------------------------------------------
 # GET / APPROVE / REJECT / DELETE LEAVE
-# Automatically notifies employee when leave is approved/rejected
+# HR / ADMIN ONLY FOR ACTIONS
 # --------------------------------------------------
+
 
 @api_view(["GET", "PATCH", "DELETE"])
 def employee_leave_detail(request, leave_id):
-    leave = get_object_or_404(EmployeeLeave, id=leave_id)
+
+    # GET: View leave details
 
     if request.method == "GET":
-        return Response(
-            EmployeeLeaveSerializer(leave).data,
-            status=status.HTTP_200_OK,
+
+        leave = get_object_or_404(EmployeeLeave, id=leave_id)
+
+        serializer = EmployeeLeaveSerializer(
+            leave, context={"employee": leave.employee}
         )
 
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    # Only HR/Admin can approve, reject or delete.
+
+    if not is_hr_or_admin(request):
+        return Response(
+            {
+                "error": (
+                    "Only HR/Admin can approve, reject " "or delete leave requests."
+                )
+            },
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    # PATCH: Approve or reject leave.
+
     if request.method == "PATCH":
+
         new_status = request.data.get("status")
 
         if new_status not in ["Approved", "Rejected"]:
@@ -635,21 +1536,62 @@ def employee_leave_detail(request, leave_id):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if leave.status != "Pending":
-            return Response(
-                {
-                    "error": (
-                        "Only Pending leave requests can "
-                        "be approved or rejected."
-                    )
-                },
-                status=status.HTTP_400_BAD_REQUEST,
+        with transaction.atomic():
+
+            leave = get_object_or_404(
+                EmployeeLeave.objects.select_for_update(), id=leave_id
             )
 
-        employee = leave.employee
+            if leave.status != "Pending":
+                return Response(
+                    {
+                        "error": (
+                            "Only Pending leave requests "
+                            "can be approved or rejected."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
-        with transaction.atomic():
+            employee = leave.employee
+
+            # Deduct balance only when approved.
+
+            if new_status == "Approved":
+
+                balance = (
+                    EmployeeLeaveBalance.objects.select_for_update()
+                    .filter(employee=employee, leave_type=leave.leave_type)
+                    .first()
+                )
+
+                if balance is None:
+                    return Response(
+                        {
+                            "error": (
+                                f"{get_leave_type_name(leave)} balance "
+                                "has not been configured for this employee."
+                            )
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+                if balance.remaining_days < leave.days:
+                    return Response(
+                        {
+                            "error": "Insufficient leave balance.",
+                            "leave_required": str(leave.days),
+                            "remaining_balance": str(balance.remaining_days),
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+                balance.used_days += leave.days
+
+                balance.save(update_fields=["used_days", "updated_at"])
+
             leave.status = new_status
+
             leave.save(update_fields=["status"])
 
             action = new_status.lower()
@@ -659,7 +1601,9 @@ def employee_leave_detail(request, leave_id):
                 sender_name="HR Team",
                 title=f"Leave {new_status}",
                 message=(
-                    f"Your leave request has been {action}."
+                    f"Your {get_leave_type_name(leave)} "
+                    f"request from {leave.start_date} to "
+                    f"{leave.end_date} has been {action}."
                 ),
                 category="Leaves",
             )
@@ -667,16 +1611,43 @@ def employee_leave_detail(request, leave_id):
         return Response(
             {
                 "message": f"Leave request {action} successfully.",
-                "leave": EmployeeLeaveSerializer(leave).data,
+                "leave": EmployeeLeaveSerializer(
+                    leave, context={"employee": employee}
+                ).data,
             },
             status=status.HTTP_200_OK,
         )
 
-    leave.delete()
+    # DELETE: Restore balance if leave was approved.
+
+    with transaction.atomic():
+
+        leave = get_object_or_404(
+            EmployeeLeave.objects.select_for_update(), id=leave_id
+        )
+
+        if leave.status == "Approved":
+
+            balance = (
+                EmployeeLeaveBalance.objects.select_for_update()
+                .filter(employee=leave.employee, leave_type=leave.leave_type)
+                .first()
+            )
+
+            if balance is None or balance.used_days < leave.days:
+                return Response(
+                    {"error": ("Leave balance could not be safely restored.")},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            balance.used_days -= leave.days
+
+            balance.save(update_fields=["used_days", "updated_at"])
+
+        leave.delete()
 
     return Response(
-        {"message": "Leave deleted successfully."},
-        status=status.HTTP_200_OK,
+        {"message": "Leave request deleted successfully."}, status=status.HTTP_200_OK
     )
 
 
@@ -685,6 +1656,7 @@ def employee_leave_detail(request, leave_id):
 # GET: List, search, upcoming and past holidays
 # POST: Add a new holiday
 # --------------------------------------------------
+
 
 @api_view(["GET", "POST"])
 def holiday_list(request):
@@ -697,14 +1669,10 @@ def holiday_list(request):
         search = request.query_params.get("search", "").strip()
 
         if search:
-            holidays = holidays.filter(
-                holiday_name__icontains=search
-            )
+            holidays = holidays.filter(holiday_name__icontains=search)
 
         # Filter: all, upcoming or past
-        holiday_type = request.query_params.get(
-            "type", "all"
-        ).strip().lower()
+        holiday_type = request.query_params.get("type", "all").strip().lower()
 
         today = timezone.localdate()
 
@@ -716,11 +1684,7 @@ def holiday_list(request):
 
         elif holiday_type != "all":
             return Response(
-                {
-                    "error": (
-                        "Invalid type. Use all, upcoming, or past."
-                    )
-                },
+                {"error": ("Invalid type. Use all, upcoming, or past.")},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -745,9 +1709,7 @@ def holiday_list(request):
         )
 
     # POST: Create a new holiday
-    holiday_name = request.data.get(
-        "holiday_name", ""
-    ).strip()
+    holiday_name = request.data.get("holiday_name", "").strip()
 
     date_input = request.data.get("date", "").strip()
 
@@ -767,21 +1729,13 @@ def holiday_list(request):
 
     if holiday_date is None:
         return Response(
-            {
-                "error": (
-                    "Invalid date format. Use YYYY-MM-DD."
-                )
-            },
+            {"error": ("Invalid date format. Use YYYY-MM-DD.")},
             status=status.HTTP_400_BAD_REQUEST,
         )
 
     if Holiday.objects.filter(date=holiday_date).exists():
         return Response(
-            {
-                "error": (
-                    "A holiday already exists for this date."
-                )
-            },
+            {"error": ("A holiday already exists for this date.")},
             status=status.HTTP_400_BAD_REQUEST,
         )
 
@@ -804,12 +1758,12 @@ def holiday_list(request):
     )
 
 
-
 # --------------------------------------------------
 # NOTIFICATION LIST / CREATE API
 # GET: List, search, filter, pagination
 # POST: Create notification
 # --------------------------------------------------
+
 
 class NotificationPagination(PageNumberPagination):
     page_size = 10
@@ -835,9 +1789,7 @@ def notification_list(request):
 
     # GET: List notifications
     if request.method == "GET":
-        notifications = Notification.objects.select_related(
-            "recipient"
-        ).all()
+        notifications = Notification.objects.select_related("recipient").all()
 
         # Optional employee-specific notifications
         recipient_id = request.query_params.get("recipient_id", "").strip()
@@ -849,9 +1801,7 @@ def notification_list(request):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-            notifications = notifications.filter(
-                recipient_id=int(recipient_id)
-            )
+            notifications = notifications.filter(recipient_id=int(recipient_id))
 
         # Search title, message, sender or category
         search = request.query_params.get("search", "").strip()
@@ -868,15 +1818,10 @@ def notification_list(request):
         category = request.query_params.get("category", "").strip()
 
         if category:
-            valid_categories = dict(
-                Notification.CATEGORY_CHOICES
-            )
+            valid_categories = dict(Notification.CATEGORY_CHOICES)
 
             matched_category = next(
-                (
-                    key for key in valid_categories
-                    if key.lower() == category.lower()
-                ),
+                (key for key in valid_categories if key.lower() == category.lower()),
                 None,
             )
 
@@ -889,9 +1834,7 @@ def notification_list(request):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-            notifications = notifications.filter(
-                category=matched_category
-            )
+            notifications = notifications.filter(category=matched_category)
 
         # Filter unread / read notifications
         unread = request.query_params.get("unread", "").lower()
@@ -915,16 +1858,11 @@ def notification_list(request):
             request,
         )
 
-        data = [
-            notification_to_dict(item)
-            for item in page
-        ]
+        data = [notification_to_dict(item) for item in page]
 
         response = paginator.get_paginated_response(data)
 
-        response.data["unread_count"] = notifications.filter(
-            is_read=False
-        ).count()
+        response.data["unread_count"] = notifications.filter(is_read=False).count()
 
         response.data["filters"] = {
             "recipient_id": recipient_id or None,
@@ -952,10 +1890,7 @@ def notification_list(request):
     valid_categories = dict(Notification.CATEGORY_CHOICES)
 
     matched_category = next(
-        (
-            key for key in valid_categories
-            if key.lower() == category.lower()
-        ),
+        (key for key in valid_categories if key.lower() == category.lower()),
         None,
     )
 
@@ -1004,6 +1939,7 @@ def notification_list(request):
 # GET / MARK ONE NOTIFICATION AS READ
 # --------------------------------------------------
 
+
 @api_view(["GET", "PATCH"])
 def notification_detail(request, notification_id):
 
@@ -1028,3 +1964,204 @@ def notification_detail(request, notification_id):
         },
         status=status.HTTP_200_OK,
     )
+
+
+# --------------------------------------------------
+# ALL DEPARTMENTS API
+# GET: Departments, member count and employee preview
+# --------------------------------------------------
+
+
+@api_view(["GET"])
+def all_departments(request):
+    search = request.query_params.get("search", "").strip()
+
+    department_groups = (
+        Employees.objects.exclude(department__isnull=True)
+        .exclude(department__exact="")
+        .values("department")
+        .annotate(members_count=Count("id"))
+        .order_by("department")
+    )
+
+    result = []
+
+    for item in department_groups:
+        department_name = item["department"]
+
+        employees = Employees.objects.filter(
+            department__iexact=department_name
+        ).order_by("name")
+
+        # Search by department name or employee name
+        if search and search.lower() not in department_name.lower():
+            employees = employees.filter(name__icontains=search)
+
+        employee_data = list(employees.values("id", "name", "designation"))
+
+        # Skip departments that don't match the search
+        if search and not employee_data:
+            continue
+
+        result.append(
+            {
+                "department": department_name,
+                "members_count": item["members_count"],
+                "employees": employee_data[:4],
+                "view_all_url": (
+                    "/api/employees/departments/" f"{department_name}/employees/"
+                ),
+            }
+        )
+
+    return Response(
+        {
+            "total_departments": len(result),
+            "departments": result,
+        }
+    )
+
+
+# --------------------------------------------------
+# VIEW ALL EMPLOYEES IN ONE DEPARTMENT
+# --------------------------------------------------
+
+
+@api_view(["GET"])
+def department_employees(request, department_name):
+    employees = Employees.objects.filter(department__iexact=department_name).order_by(
+        "name"
+    )
+
+    data = list(
+        employees.values(
+            "id",
+            "name",
+            "designation",
+            "department",
+        )
+    )
+
+    if not data:
+        return Response(
+            {"message": "Department not found or has no employees."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    return Response(
+        {
+            "department": department_name,
+            "members_count": len(data),
+            "employees": data,
+        }
+    )
+
+
+@api_view(["GET", "POST"])
+def payroll_list(request):
+    if request.method == "GET":
+        payrolls = Payroll.objects.select_related("employee").all()
+
+        search = request.query_params.get("search", "").strip()
+        department = request.query_params.get("department", "").strip()
+        payroll_status = request.query_params.get("status", "").strip()
+
+        if search:
+            payrolls = payrolls.filter(employee__name__icontains=search)
+
+        if department:
+            payrolls = payrolls.filter(employee__department__iexact=department)
+
+        if payroll_status:
+            payrolls = payrolls.filter(status__iexact=payroll_status)
+
+        payrolls = payrolls.order_by("id")
+
+        paginator = PageNumberPagination()
+        paginator.page_size = 10
+        page = paginator.paginate_queryset(payrolls, request)
+
+        serializer = PayrollSerializer(page, many=True)
+        return paginator.get_paginated_response(serializer.data)
+
+    serializer = PayrollSerializer(data=request.data)
+
+    if serializer.is_valid():
+        serializer.save()
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(["GET", "PUT", "PATCH", "DELETE"])
+def payroll_detail(request, pk):
+    try:
+        payroll = Payroll.objects.select_related("employee").get(pk=pk)
+    except Payroll.DoesNotExist:
+        return Response(
+            {"error": "Payroll record not found"}, status=status.HTTP_404_NOT_FOUND
+        )
+
+    if request.method == "GET":
+        return Response(PayrollSerializer(payroll).data)
+
+    if request.method in ["PUT", "PATCH"]:
+        serializer = PayrollSerializer(
+            payroll, data=request.data, partial=(request.method == "PATCH")
+        )
+
+        if serializer.is_valid():
+            serializer.save()
+            return Response(serializer.data)
+
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+    payroll.delete()
+    return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+@api_view(["GET"])
+def payroll_export(request):
+    payrolls = Payroll.objects.select_related("employee").all()
+
+    search = request.query_params.get("search", "").strip()
+    department = request.query_params.get("department", "").strip()
+    payroll_status = request.query_params.get("status", "").strip()
+
+    if search:
+        payrolls = payrolls.filter(employee__name__icontains=search)
+
+    if department:
+        payrolls = payrolls.filter(employee__department__iexact=department)
+
+    if payroll_status:
+        payrolls = payrolls.filter(status__iexact=payroll_status)
+
+    response = HttpResponse(content_type="text/csv")
+    response["Content-Disposition"] = 'attachment; filename="payroll.csv"'
+
+    writer = csv.writer(response)
+    writer.writerow(
+        [
+            "Employee Name",
+            "Department",
+            "CTC",
+            "Salary Per Month",
+            "Deduction",
+            "Status",
+        ]
+    )
+
+    for payroll in payrolls.order_by("id"):
+        writer.writerow(
+            [
+                payroll.employee.name,
+                payroll.employee.department,
+                payroll.ctc,
+                payroll.salary_per_month,
+                payroll.deduction,
+                payroll.status,
+            ]
+        )
+
+    return response

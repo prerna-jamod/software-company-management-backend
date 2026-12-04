@@ -1,4 +1,3 @@
-
 from django.db import models
 from employees.models import Employees
 
@@ -17,7 +16,7 @@ class Projects(models.Model):
         on_delete=models.CASCADE,
         related_name="projects",
         null=True,
-        blank=True
+        blank=True,
     )
 
     start_date = models.DateField(null=True, blank=True)

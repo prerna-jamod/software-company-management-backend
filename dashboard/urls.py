@@ -1,4 +1,3 @@
-
 from django.urls import path
 
 from .views import calendar_events
@@ -22,15 +21,14 @@ urlpatterns = [
         today_attendance,
         name="today-attendance",
     ),
-path(
-    "calendar-events/",
-    calendar_events,
-    name="calendar-events",
-),
-
-path(
-    "my-schedule/",
-    my_schedule,
-    name="my-schedule",
-),
+    path(
+        "calendar-events/",
+        calendar_events,
+        name="calendar-events",
+    ),
+    path(
+        "my-schedule/",
+        my_schedule,
+        name="my-schedule",
+    ),
 ]

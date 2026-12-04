@@ -1,0 +1,128 @@
+from django.urls import path
+
+from .views import (
+    chat_users,
+    create_conversation,
+    create_group,
+    manage_group_participants,
+    change_group_role,
+    leave_group,
+    update_group_details,
+    delete_group,
+    send_message,
+    conversation_messages,
+    mark_messages_read,
+    my_conversations,
+    delete_message,
+    bulk_delete_messages,
+    bulk_delete_conversations,
+    clear_chat,
+    edit_message,
+    pin_message,
+    message_reaction,
+    forward_message,
+    manage_blocked_users,
+    my_profile,
+    toggle_mute_conversation,
+)
+
+urlpatterns = [
+    path("users/", chat_users, name="chat_users"),
+    path(
+        "conversations/create/",
+        create_conversation,
+        name="create_conversation",
+    ),
+    path(
+        "groups/create/",
+        create_group,
+        name="create_group",
+    ),
+    path(
+        "groups/<int:conversation_id>/participants/manage/",
+        manage_group_participants,
+        name="manage_group_participants",
+    ),
+    path(
+        "groups/<int:conversation_id>/role/",
+        change_group_role,
+        name="change_group_role",
+    ),
+    path(
+        "groups/<int:conversation_id>/leave/",
+        leave_group,
+        name="leave_group",
+    ),
+    path(
+        "groups/<int:conversation_id>/update/",
+        update_group_details,
+        name="update_group_details",
+    ),
+    path("groups/<int:conversation_id>/delete/", delete_group, name="delete_group"),
+    path("messages/send/", send_message, name="send_message"),
+    path(
+        "conversations/<int:conversation_id>/messages/",
+        conversation_messages,
+        name="conversation_messages",
+    ),
+    path(
+        "conversations/<int:conversation_id>/read/",
+        mark_messages_read,
+        name="mark_messages_read",
+    ),
+    path("conversations/", my_conversations, name="my_conversations"),
+    path(
+        "messages/<int:message_id>/delete/",
+        delete_message,
+        name="delete_message",
+    ),
+    path(
+        "messages/bulk-delete/",
+        bulk_delete_messages,
+        name="bulk_delete_messages",
+    ),
+    path(
+    "conversations/bulk-delete/",
+    bulk_delete_conversations,
+    name="bulk_delete_conversations"
+),
+    path(
+        "conversations/<int:conversation_id>/clear/",
+        clear_chat,
+        name="clear_chat",
+    ),
+    path(
+        "messages/<int:message_id>/edit/",
+        edit_message,
+        name="edit_message",
+    ),
+    path(
+        "messages/<int:message_id>/pin/",
+        pin_message,
+        name="pin_message",
+    ),
+    path(
+        "messages/<int:message_id>/reaction/", message_reaction, name="message-reaction"
+    ),
+    path(
+        "messages/forward/",
+        forward_message,
+        name="forward_message",
+    ),
+    path(
+        "blocked-users/",
+        manage_blocked_users,
+        name="blocked_users",
+    ),
+    path(
+        "blocked-users/<int:employee_id>/",
+        manage_blocked_users,
+        name="manage_blocked_user",
+    ),
+    path("profile/", my_profile, name="my_profile"),
+    path(
+        "conversations/<int:conversation_id>/mute/",
+        toggle_mute_conversation,
+        name="toggle_mute_conversation",
+    ),
+]

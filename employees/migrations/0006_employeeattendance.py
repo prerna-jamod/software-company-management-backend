@@ -7,25 +7,57 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('employees', '0005_employees_profile_image'),
+        ("employees", "0005_employees_profile_image"),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='EmployeeAttendance',
+            name="EmployeeAttendance",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('attendance_date', models.DateField()),
-                ('check_in', models.TimeField(blank=True, null=True)),
-                ('check_out', models.TimeField(blank=True, null=True)),
-                ('break_minutes', models.PositiveIntegerField(default=0)),
-                ('status', models.CharField(choices=[('On Time', 'On Time'), ('Late', 'Late'), ('Absent', 'Absent'), ('Leave', 'Leave')], default='On Time', max_length=20)),
-                ('created_at', models.DateTimeField(auto_now_add=True)),
-                ('employee', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='attendance_records', to='employees.employees')),
+                (
+                    "id",
+                    models.BigAutoField(
+                        auto_created=True,
+                        primary_key=True,
+                        serialize=False,
+                        verbose_name="ID",
+                    ),
+                ),
+                ("attendance_date", models.DateField()),
+                ("check_in", models.TimeField(blank=True, null=True)),
+                ("check_out", models.TimeField(blank=True, null=True)),
+                ("break_minutes", models.PositiveIntegerField(default=0)),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[
+                            ("On Time", "On Time"),
+                            ("Late", "Late"),
+                            ("Absent", "Absent"),
+                            ("Leave", "Leave"),
+                        ],
+                        default="On Time",
+                        max_length=20,
+                    ),
+                ),
+                ("created_at", models.DateTimeField(auto_now_add=True)),
+                (
+                    "employee",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="attendance_records",
+                        to="employees.employees",
+                    ),
+                ),
             ],
             options={
-                'ordering': ['-attendance_date'],
-                'constraints': [models.UniqueConstraint(fields=('employee', 'attendance_date'), name='unique_employee_attendance_per_day')],
+                "ordering": ["-attendance_date"],
+                "constraints": [
+                    models.UniqueConstraint(
+                        fields=("employee", "attendance_date"),
+                        name="unique_employee_attendance_per_day",
+                    )
+                ],
             },
         ),
     ]

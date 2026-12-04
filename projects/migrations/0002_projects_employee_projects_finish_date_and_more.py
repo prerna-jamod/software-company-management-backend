@@ -7,29 +7,35 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('employees', '0007_employeeleave'),
-        ('projects', '0001_initial'),
+        ("employees", "0007_employeeleave"),
+        ("projects", "0001_initial"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='projects',
-            name='employee',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.CASCADE, related_name='projects', to='employees.employees'),
+            model_name="projects",
+            name="employee",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.CASCADE,
+                related_name="projects",
+                to="employees.employees",
+            ),
         ),
         migrations.AddField(
-            model_name='projects',
-            name='finish_date',
+            model_name="projects",
+            name="finish_date",
             field=models.DateField(blank=True, null=True),
         ),
         migrations.AddField(
-            model_name='projects',
-            name='start_date',
+            model_name="projects",
+            name="start_date",
             field=models.DateField(blank=True, null=True),
         ),
         migrations.AlterField(
-            model_name='projects',
-            name='description',
+            model_name="projects",
+            name="description",
             field=models.TextField(blank=True),
         ),
     ]

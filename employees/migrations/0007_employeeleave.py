@@ -7,24 +7,50 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('employees', '0006_employeeattendance'),
+        ("employees", "0006_employeeattendance"),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='EmployeeLeave',
+            name="EmployeeLeave",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('request_date', models.DateField()),
-                ('start_date', models.DateField()),
-                ('end_date', models.DateField()),
-                ('reporting_manager', models.CharField(max_length=100)),
-                ('status', models.CharField(choices=[('Pending', 'Pending'), ('Approved', 'Approved'), ('Rejected', 'Rejected')], default='Pending', max_length=20)),
-                ('created_at', models.DateTimeField(auto_now_add=True)),
-                ('employee', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='leave_records', to='employees.employees')),
+                (
+                    "id",
+                    models.BigAutoField(
+                        auto_created=True,
+                        primary_key=True,
+                        serialize=False,
+                        verbose_name="ID",
+                    ),
+                ),
+                ("request_date", models.DateField()),
+                ("start_date", models.DateField()),
+                ("end_date", models.DateField()),
+                ("reporting_manager", models.CharField(max_length=100)),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[
+                            ("Pending", "Pending"),
+                            ("Approved", "Approved"),
+                            ("Rejected", "Rejected"),
+                        ],
+                        default="Pending",
+                        max_length=20,
+                    ),
+                ),
+                ("created_at", models.DateTimeField(auto_now_add=True)),
+                (
+                    "employee",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="leave_records",
+                        to="employees.employees",
+                    ),
+                ),
             ],
             options={
-                'ordering': ['-request_date'],
+                "ordering": ["-request_date"],
             },
         ),
     ]
