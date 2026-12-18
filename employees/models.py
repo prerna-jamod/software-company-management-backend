@@ -2,6 +2,7 @@ from django.db import models
 from django.db.models import Q
 from django.core.exceptions import ValidationError
 from decimal import Decimal
+from datetime import timedelta
 
 
 # 1. Common Employee Table
@@ -238,7 +239,6 @@ class LeaveType(models.Model):
 # EMPLOYEE LEAVE TABLE
 # --------------------------------------------------
 
-
 class EmployeeLeave(models.Model):
 
     DURATION_CHOICES = [
@@ -258,11 +258,10 @@ class EmployeeLeave(models.Model):
     ]
 
     employee = models.ForeignKey(
-        Employees, on_delete=models.CASCADE, related_name="leaves"
+        Employees,
+        on_delete=models.CASCADE,
+        related_name="leaves"
     )
-
-    # Dynamic leave type code from LeaveType table.
-    # Example: RL, CL, SL, PL, EL
 
     leave_type = models.CharField(max_length=10, db_index=True)
 
@@ -272,19 +271,47 @@ class EmployeeLeave(models.Model):
 
     end_date = models.DateField()
 
-    duration = models.CharField(max_length=10, choices=DURATION_CHOICES, default="FULL")
+    duration = models.CharField(
+        max_length=10,
+        choices=DURATION_CHOICES,
+        default="FULL"
+    )
 
     half_day_session = models.CharField(
-        max_length=10, choices=HALF_DAY_CHOICES, null=True, blank=True
+        max_length=10,
+        choices=HALF_DAY_CHOICES,
+        null=True,
+        blank=True
     )
 
-    days = models.DecimalField(max_digits=5, decimal_places=1, default=Decimal("1.0"))
+    days = models.DecimalField(
+        max_digits=5,
+        decimal_places=1,
+        default=Decimal("1.0")
+    )
 
-    reporting_manager = models.CharField(max_length=100)
+    reporting_manager = models.CharField(
+        max_length=100,
+        blank=True,
+        default=""
+    )
 
     status = models.CharField(
-        max_length=20, choices=STATUS_CHOICES, default="Pending", db_index=True
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default="Pending",
+        db_index=True
     )
+
+    approved_by = models.ForeignKey(
+        Employees,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="approved_leaves"
+    )
+
+    approved_on = models.DateTimeField(null=True, blank=True)
 
     reason = models.TextField(blank=True, default="")
 
@@ -296,40 +323,79 @@ class EmployeeLeave(models.Model):
             return
 
         if self.start_date > self.end_date:
-            raise ValidationError({"end_date": "End date cannot be before start date."})
+            raise ValidationError({
+                "end_date": "End date cannot be before start date."
+            })
+            
+        # Normalize leave type
+        if self.leave_type:
+            self.leave_type = self.leave_type.strip().upper()
 
-        # Check whether leave type exists and is active.
-
+        # Validate leave type
         if (
             self.leave_type
             and not LeaveType.objects.filter(
-                code=self.leave_type, is_active=True
+                code=self.leave_type,
+                is_active=True
             ).exists()
         ):
+            raise ValidationError({
+                "leave_type": "Invalid or inactive leave type."
+            })
 
-            raise ValidationError({"leave_type": "Invalid or inactive leave type."})
-
+        # Half-day validation
         if self.duration == "HALF":
 
             if self.start_date != self.end_date:
-                raise ValidationError(
-                    {"end_date": ("Half-day leave must be for a single date.")}
-                )
+                raise ValidationError({
+                    "end_date": "Half-day leave must be for a single date."
+                })
 
             if self.half_day_session not in ["FIRST", "SECOND"]:
-                raise ValidationError(
-                    {"half_day_session": ("Select FIRST or SECOND half.")}
-                )
+                raise ValidationError({
+                    "half_day_session": "Select FIRST or SECOND half."
+                })
 
+            # Half-day leave
             self.days = Decimal("0.5")
 
+        # Full-day validation
         elif self.duration == "FULL":
 
             self.half_day_session = None
 
-            total_days = (self.end_date - self.start_date).days + 1
+            holiday_dates = set(
+                Holiday.objects.filter(
+                    date__range=[self.start_date, self.end_date]
+                ).values_list("date", flat=True)
+            )
 
-            self.days = Decimal(str(total_days))
+            working_days = 0
+            current_date = self.start_date
+
+            while current_date <= self.end_date:
+
+                is_weekend = current_date.weekday() >= 5
+                is_holiday = current_date in holiday_dates
+
+                if not is_weekend and not is_holiday:
+                    working_days += 1
+
+                current_date += timedelta(days=1)
+
+            if working_days == 0:
+                raise ValidationError({
+                    "start_date": (
+                        "Selected dates do not contain a working day."
+                    )
+                })
+
+            self.days = Decimal(str(working_days))
+
+        else:
+            raise ValidationError({
+                "duration": "Use FULL or HALF."
+            })
 
     def save(self, *args, **kwargs):
 
@@ -338,8 +404,29 @@ class EmployeeLeave(models.Model):
         super().save(*args, **kwargs)
 
     def __str__(self):
-        return f"{self.employee.name} - " f"{self.leave_type} - {self.status}"
+        return f"{self.employee.name} - {self.leave_type} - {self.status}"
 
+
+
+class LeaveComment(models.Model):
+    leave = models.ForeignKey(
+        EmployeeLeave,
+        on_delete=models.CASCADE,
+        related_name="comments"
+    )
+    employee = models.ForeignKey(
+        Employees,
+        on_delete=models.CASCADE,
+        related_name="leave_comments"
+    )
+    comment = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.employee.name} - Leave Comment"
 
 # --------------------------------------------------
 # EMPLOYEE LEAVE BALANCE TABLE

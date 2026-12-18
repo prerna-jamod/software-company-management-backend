@@ -9,3 +9,5 @@ python-decouple==3.8
 sqlparse==0.6.0
 typing_extensions==4.16.0
 tzdata==2026.5
+channels==4.3.2
+daphne==4.2.3

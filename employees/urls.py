@@ -64,6 +64,21 @@ urlpatterns = [
         views.employee_leave_detail,
         name="employee-leave-detail",
     ),
+    path(
+        "employees/leaves/<int:leave_id>/",
+        views.employee_leave_detail,
+        name="employee_leave_detail",
+    ),
+    path(
+        "<int:employee_id>/leave-ledger/",
+        views.employee_leave_ledger,
+        name="employee-leave-ledger",
+    ),
+    path(
+        "employees/leaves/<int:leave_id>/comments/",
+        views.leave_comments,
+        name="leave_comments",
+    ),
     # Employee Detail
     path(
         "<int:employee_id>/",
@@ -75,6 +90,11 @@ urlpatterns = [
         "holidays/",
         views.holiday_list,
         name="holiday-list",
+    ),
+    path(
+        "holidays/<int:holiday_id>/",
+        views.holiday_detail,
+        name="holiday-detail",
     ),
     # Notifications
     path(

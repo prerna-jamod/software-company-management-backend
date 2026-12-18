@@ -1,3 +1,4 @@
+import uuid
 from django.db import models
 from django.utils import timezone
 from employees.models import Employees
@@ -319,7 +320,7 @@ class MessageReaction(models.Model):
         Employees, on_delete=models.CASCADE, related_name="chat_reactions"
     )
 
-    emoji = models.CharField(max_length=10, choices=REACTION_CHOICES)
+    emoji = models.CharField(max_length=64)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -442,3 +443,128 @@ class ChatActivity(models.Model):
 
     def __str__(self):
         return f"{self.action} - Conversation {self.conversation_id}"
+
+
+class CallSession(models.Model):
+
+    CALL_TYPES = [
+        ("audio", "Audio"),
+        ("video", "Video"),
+    ]
+
+    STATUS_CHOICES = [
+        ("RINGING", "Ringing"),
+        ("ACCEPTED", "Accepted"),
+        ("REJECTED", "Rejected"),
+        ("ENDED", "Ended"),
+        ("CANCELLED", "Cancelled"),
+        ("MISSED", "Missed"),
+        ("BUSY", "Busy"),
+        ("UNREACHABLE", "Unreachable"),
+        ("FAILED", "Failed"),
+    ]
+
+    id = models.UUIDField(
+        primary_key=True,
+        default=uuid.uuid4,
+        editable=False,
+    )
+
+    conversation = models.ForeignKey(
+        Conversation,
+        on_delete=models.CASCADE,
+        related_name="call_sessions",
+    )
+
+    caller = models.ForeignKey(
+        Employees,
+        on_delete=models.CASCADE,
+        related_name="outgoing_calls",
+    )
+
+    receiver = models.ForeignKey(
+        Employees,
+        on_delete=models.CASCADE,
+        related_name="incoming_calls",
+        null=True,
+        blank=True,
+    )
+
+    call_type = models.CharField(
+        max_length=10,
+        choices=CALL_TYPES,
+        default="audio",
+    )
+
+    status = models.CharField(
+        max_length=15,
+        choices=STATUS_CHOICES,
+        default="RINGING",
+        db_index=True,
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    accepted_at = models.DateTimeField(null=True, blank=True)
+
+    ended_at = models.DateTimeField(null=True, blank=True)
+
+    duration = models.PositiveIntegerField(default=0)
+
+    def __str__(self):
+        if self.receiver:
+            return (
+                f"{self.call_type} call: " f"{self.caller.name} - {self.receiver.name}"
+            )
+
+        return (
+            f"Group {self.call_type} call: "
+            f"{self.conversation.group_name or self.conversation_id}"
+        )
+
+
+class CallParticipant(models.Model):
+
+    STATUS_CHOICES = [
+        ("INVITED", "Invited"),
+        ("ACCEPTED", "Accepted"),
+        ("REJECTED", "Rejected"),
+        ("LEFT", "Left"),
+        ("MISSED", "Missed"),
+    ]
+
+    call = models.ForeignKey(
+        CallSession,
+        on_delete=models.CASCADE,
+        related_name="participants",
+    )
+
+    employee = models.ForeignKey(
+        Employees,
+        on_delete=models.CASCADE,
+        related_name="call_participations",
+    )
+
+    status = models.CharField(
+        max_length=15,
+        choices=STATUS_CHOICES,
+        default="INVITED",
+        db_index=True,
+    )
+
+    invited_at = models.DateTimeField(auto_now_add=True)
+
+    joined_at = models.DateTimeField(null=True, blank=True)
+
+    left_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["call", "employee"],
+                name="unique_call_participant",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.employee.name} - Call {self.call_id} ({self.status})"

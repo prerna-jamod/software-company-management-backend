@@ -37,12 +37,14 @@ ALLOWED_HOSTS = [
 
 # Application definition
 INSTALLED_APPS = [
+    "daphne",
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    "channels",
     "corsheaders",
     "rest_framework",
     "employees",
@@ -83,6 +85,8 @@ TEMPLATES = [
 ]
 
 WSGI_APPLICATION = "company_project.wsgi.application"
+
+ASGI_APPLICATION = "company_project.asgi.application"
 
 
 # Database
@@ -185,4 +189,16 @@ MEDIA_ROOT = BASE_DIR / "media"
 CORS_ALLOWED_ORIGINS = [
     "http://localhost:3000",
     "http://192.168.29.93:3000",
+    "http://localhost:5174",
+    "http://127.0.0.1:5174",
+    "http://localhost:3001",
+    "http://127.0.0.1:3001",
 ]
+
+# Django Channels Configuration
+
+CHANNEL_LAYERS = {
+    "default": {
+        "BACKEND": "channels.layers.InMemoryChannelLayer",
+    },
+}

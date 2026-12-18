@@ -10,10 +10,12 @@ from django.utils.dateparse import parse_date
 from django.shortcuts import get_object_or_404
 
 from rest_framework import status
+from .pagination import EmployeePagination
 from rest_framework.decorators import api_view, parser_classes, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.parsers import MultiPartParser, FormParser
 from rest_framework.response import Response
+
 from rest_framework.pagination import PageNumberPagination
 from decimal import Decimal, InvalidOperation
 import csv
@@ -33,6 +35,7 @@ from .models import (
     BreakLog,
     EmployeeLeaveBalance,
     EmployeeLeave,
+    LeaveComment,
     LeaveType,
     Holiday,
     Notification,
@@ -40,6 +43,7 @@ from .models import (
 
 from .serializers import (
     EmployeeSerializer,
+    EmployeeProfileImageField,
     EmployeePersonalInfoSerializer,
     EmployeeProfessionalInfoSerializer,
     EmployeeAccountAccessSerializer,
@@ -77,13 +81,6 @@ def validate_upload(uploaded_file, allowed_extensions, max_size):
 # --------------------------------------------------
 # PAGINATION
 # --------------------------------------------------
-
-
-class EmployeePagination(PageNumberPagination):
-    page_size = 10
-    page_size_query_param = "page_size"
-    max_page_size = 100
-
 
 def get_paginated_employees(request, employees):
     paginator = EmployeePagination()
@@ -492,6 +489,9 @@ def employee_attendance(request, employee_id):
                     "id": employee.id,
                     "name": employee.name,
                     "email": employee.email,
+                    "profile_image": EmployeeProfileImageField().to_representation(
+                        employee.profile_image
+                    ),
                 },
                 "count": records.count(),
                 "attendance": serializer.data,
@@ -1154,6 +1154,9 @@ def employee_leave_balance(request, employee_id):
 
     leave_data = []
 
+    total_granted = Decimal("0.0")
+    total_used = Decimal("0.0")
+
     with transaction.atomic():
 
         for leave_type in active_types:
@@ -1167,22 +1170,40 @@ def employee_leave_balance(request, employee_id):
                 },
             )
 
-            entitlement_value = format(leave_type.annual_entitlement.normalize(), "f")
+            granted = balance.allocated_days
+            used = balance.used_days
+            remaining = balance.remaining_days
 
-            leave_data.append(
-                {
-                    "code": leave_type.code,
-                    "name": leave_type.name,
-                    "balance": float(balance.remaining_days),
-                    "granted": float(balance.allocated_days),
-                    "used": float(balance.used_days),
-                    "entitlement": f"{entitlement_value}/year*",
-                    "color": leave_type.color,
-                }
+            total_granted += granted
+            total_used += used
+
+            entitlement_value = format(
+                leave_type.annual_entitlement.normalize(), "f"
             )
 
-    return Response(leave_data, status=status.HTTP_200_OK)
+            leave_data.append({
+                "code": leave_type.code,
+                "name": leave_type.name,
+                "balance": float(remaining),
+                "granted": float(granted),
+                "used": float(used),
+                "entitlement": f"{entitlement_value}/year*",
+                "color": leave_type.color,
+            })
 
+    total_remaining = total_granted - total_used
+
+    return Response(
+        {
+            "employee_id": employee.id,
+            "employee_name": employee.name,
+            "leave_balances": leave_data,
+            "total_granted": float(total_granted),
+            "total_used": float(total_used),
+            "total_remaining": float(total_remaining),
+        },
+        status=status.HTTP_200_OK,
+    )
 
 # --------------------------------------------------
 # GET ALL EMPLOYEE LEAVE BALANCES
@@ -1497,35 +1518,117 @@ def employee_leave_list(request, employee_id):
 # --------------------------------------------------
 
 
+
 @api_view(["GET", "PATCH", "DELETE"])
 def employee_leave_detail(request, leave_id):
 
     # GET: View leave details
-
     if request.method == "GET":
 
-        leave = get_object_or_404(EmployeeLeave, id=leave_id)
-
-        serializer = EmployeeLeaveSerializer(
-            leave, context={"employee": leave.employee}
+        leave = get_object_or_404(
+            EmployeeLeave.objects.select_related(
+                "employee", "approved_by"
+            ),
+            id=leave_id
         )
 
-        return Response(serializer.data, status=status.HTTP_200_OK)
+        leave_type = LeaveType.objects.filter(
+            code=leave.leave_type
+        ).first()
 
-    # Only HR/Admin can approve, reject or delete.
+        holidays = Holiday.objects.filter(
+            date__range=[leave.start_date, leave.end_date]
+        ).order_by("date")
 
+        balance = EmployeeLeaveBalance.objects.filter(
+            employee=leave.employee,
+            leave_type=leave.leave_type
+        ).first()
+
+        comments = leave.comments.select_related("employee").all()
+
+        return Response(
+            {
+                "id": leave.id,
+
+                "application_by": {
+                    "id": leave.employee.id,
+                    "name": leave.employee.name,
+                    "designation": leave.employee.designation,
+                    "profile_image": EmployeeProfileImageField().to_representation(
+                        leave.employee.profile_image
+                    ),
+                },
+
+                "reporting_manager": leave.reporting_manager,
+                "application_date": leave.applied_date,
+
+                "approved_by": (
+                    leave.approved_by.name if leave.approved_by else None
+                ),
+                "approved_on": leave.approved_on,
+
+                "status": leave.status,
+
+                "application_details": {
+                    "leave_type": {
+                        "code": leave.leave_type,
+                        "name": leave_type.name if leave_type else leave.leave_type,
+                        "color": leave_type.color if leave_type else None,
+                    },
+                    "start_date": leave.start_date,
+                    "end_date": leave.end_date,
+                    "duration": leave.duration,
+                    "duration_label": (
+                        "Half Day" if leave.duration == "HALF" else "Full Day"
+                    ),
+                    "half_day_session": leave.half_day_session,
+                    "total_days": float(leave.days),
+
+                    "holidays": [
+                        {
+                            "name": holiday.holiday_name,
+                            "date": holiday.date,
+                            "day": holiday.day,
+                        }
+                        for holiday in holidays
+                    ],
+                    "holiday_count": holidays.count(),
+                },
+
+                "leave_balance": {
+                    "granted": float(balance.allocated_days) if balance else 0,
+                    "used": float(balance.used_days) if balance else 0,
+                    "remaining": float(balance.remaining_days) if balance else 0,
+                },
+
+                "reason": leave.reason,
+
+                "comments": [
+                    {
+                        "id": comment.id,
+                        "employee_name": comment.employee.name,
+                        "comment": comment.comment,
+                        "created_at": comment.created_at,
+                    }
+                    for comment in comments
+                ],
+            },
+            status=status.HTTP_200_OK
+        )
+
+    # Only HR/Admin can approve, reject or delete
     if not is_hr_or_admin(request):
         return Response(
             {
                 "error": (
-                    "Only HR/Admin can approve, reject " "or delete leave requests."
+                    "Only HR/Admin can approve, reject or delete leave requests."
                 )
             },
             status=status.HTTP_403_FORBIDDEN,
         )
 
-    # PATCH: Approve or reject leave.
-
+    # PATCH: Approve or reject leave
     if request.method == "PATCH":
 
         new_status = request.data.get("status")
@@ -1539,7 +1642,8 @@ def employee_leave_detail(request, leave_id):
         with transaction.atomic():
 
             leave = get_object_or_404(
-                EmployeeLeave.objects.select_for_update(), id=leave_id
+                EmployeeLeave.objects.select_for_update(),
+                id=leave_id
             )
 
             if leave.status != "Pending":
@@ -1555,13 +1659,15 @@ def employee_leave_detail(request, leave_id):
 
             employee = leave.employee
 
-            # Deduct balance only when approved.
-
+            # Deduct balance only when approved
             if new_status == "Approved":
 
                 balance = (
                     EmployeeLeaveBalance.objects.select_for_update()
-                    .filter(employee=employee, leave_type=leave.leave_type)
+                    .filter(
+                        employee=employee,
+                        leave_type=leave.leave_type
+                    )
                     .first()
                 )
 
@@ -1588,11 +1694,23 @@ def employee_leave_detail(request, leave_id):
 
                 balance.used_days += leave.days
 
-                balance.save(update_fields=["used_days", "updated_at"])
+                balance.save(
+                    update_fields=["used_days", "updated_at"]
+                )
 
             leave.status = new_status
 
-            leave.save(update_fields=["status"])
+            if new_status == "Approved":
+                leave.approved_by = get_current_employee(request)
+                leave.approved_on = timezone.now()
+
+            leave.save(
+                update_fields=[
+                    "status",
+                    "approved_by",
+                    "approved_on"
+                ]
+            )
 
             action = new_status.lower()
 
@@ -1612,42 +1730,190 @@ def employee_leave_detail(request, leave_id):
             {
                 "message": f"Leave request {action} successfully.",
                 "leave": EmployeeLeaveSerializer(
-                    leave, context={"employee": employee}
+                    leave,
+                    context={"employee": employee}
                 ).data,
             },
             status=status.HTTP_200_OK,
         )
 
-    # DELETE: Restore balance if leave was approved.
-
+    # DELETE: Restore balance if leave was approved
     with transaction.atomic():
 
         leave = get_object_or_404(
-            EmployeeLeave.objects.select_for_update(), id=leave_id
+            EmployeeLeave.objects.select_for_update(),
+            id=leave_id
         )
 
         if leave.status == "Approved":
 
             balance = (
                 EmployeeLeaveBalance.objects.select_for_update()
-                .filter(employee=leave.employee, leave_type=leave.leave_type)
+                .filter(
+                    employee=leave.employee,
+                    leave_type=leave.leave_type
+                )
                 .first()
             )
 
             if balance is None or balance.used_days < leave.days:
                 return Response(
-                    {"error": ("Leave balance could not be safely restored.")},
+                    {"error": "Leave balance could not be safely restored."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
             balance.used_days -= leave.days
 
-            balance.save(update_fields=["used_days", "updated_at"])
+            balance.save(
+                update_fields=["used_days", "updated_at"]
+            )
 
         leave.delete()
 
     return Response(
-        {"message": "Leave request deleted successfully."}, status=status.HTTP_200_OK
+        {"message": "Leave request deleted successfully."},
+        status=status.HTTP_200_OK
+    )
+
+
+# --------------------------------------------------
+# EMPLOYEE LEAVE LEDGER API
+# GET: View employee leave transactions and current balance
+# --------------------------------------------------
+
+@api_view(["GET"])
+def employee_leave_ledger(request, employee_id):
+
+    employee = get_object_or_404(Employees, id=employee_id)
+
+    # Get all leave records of employee
+    leaves = (
+        EmployeeLeave.objects
+        .filter(employee=employee)
+        .select_related("employee", "approved_by")
+        .order_by("-applied_date", "-id")
+    )
+
+    # Optional status filter
+    leave_status = request.query_params.get("status", "").strip()
+
+    if leave_status:
+        allowed_statuses = ["Pending", "Approved", "Rejected"]
+
+        if leave_status not in allowed_statuses:
+            return Response(
+                {"error": "Use Pending, Approved, or Rejected."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        leaves = leaves.filter(status=leave_status)
+
+    # Get current balances without creating new records
+    balances = (
+        EmployeeLeaveBalance.objects
+        .filter(employee=employee)
+        .select_related("employee")
+    )
+
+    balance_map = {
+        balance.leave_type: balance
+        for balance in balances
+    }
+
+    # Get leave type names dynamically
+    leave_types = {
+        item.code: item
+        for item in LeaveType.objects.all()
+    }
+
+    ledger_data = []
+
+    for leave in leaves:
+
+        leave_type = leave_types.get(leave.leave_type)
+        balance = balance_map.get(leave.leave_type)
+
+        # Transaction date
+        if leave.status == "Approved" and leave.approved_on:
+            transaction_date = leave.approved_on.date()
+        else:
+            transaction_date = leave.applied_date
+
+        # Transaction by
+        if leave.approved_by:
+            transaction_by = leave.approved_by.name
+        elif leave.status == "Pending":
+            transaction_by = leave.employee.name
+        else:
+            # Rejected actor is not stored in the existing model
+            transaction_by = None
+
+        ledger_data.append({
+            "id": leave.id,
+
+            "date": transaction_date,
+
+            "leave_period": {
+                "start_date": leave.start_date,
+                "end_date": leave.end_date,
+            },
+
+            "leave_detail": {
+                "leave_type": leave.leave_type,
+                "leave_type_name": (
+                    leave_type.name if leave_type else leave.leave_type
+                ),
+                "duration": (
+                    "Half Day" if leave.duration == "HALF"
+                    else "Full Day"
+                ),
+                "half_day_session": leave.half_day_session,
+            },
+
+            "transaction": leave.status,
+
+            "transaction_by": transaction_by,
+
+            "days": float(leave.days),
+
+            # This is the current balance, not historical balance
+            "balance": (
+                float(balance.remaining_days) if balance else None
+            ),
+        })
+
+    # Current leave balance summary
+    balance_data = []
+
+    for balance in balances:
+
+        leave_type = leave_types.get(balance.leave_type)
+
+        balance_data.append({
+            "leave_type": balance.leave_type,
+            "leave_type_name": (
+                leave_type.name if leave_type else balance.leave_type
+            ),
+            "allocated_days": float(balance.allocated_days),
+            "used_days": float(balance.used_days),
+            "remaining_days": float(balance.remaining_days),
+        })
+
+    return Response(
+        {
+            "employee": {
+                "id": employee.id,
+                "name": employee.name,
+                "email": employee.email,
+            },
+
+            "count": len(ledger_data),
+
+            "leave_balances": balance_data,
+
+            "ledger": ledger_data,
+        },
+        status=status.HTTP_200_OK
     )
 
 
@@ -1757,6 +2023,28 @@ def holiday_list(request):
         status=status.HTTP_201_CREATED,
     )
 
+# --------------------------------------------------
+# DELETE HOLIDAY API
+# DELETE: Remove a holiday by ID
+# --------------------------------------------------
+
+@api_view(["DELETE"])
+def holiday_detail(request, holiday_id):
+
+    holiday = get_object_or_404(Holiday, id=holiday_id)
+
+    holiday_name = holiday.holiday_name
+
+    holiday.delete()
+
+    return Response(
+        {
+            "message": "Holiday deleted successfully.",
+            "holiday_id": holiday_id,
+            "holiday_name": holiday_name,
+        },
+        status=status.HTTP_200_OK,
+    )
 
 # --------------------------------------------------
 # NOTIFICATION LIST / CREATE API
@@ -1993,13 +2281,21 @@ def all_departments(request):
             department__iexact=department_name
         ).order_by("name")
 
-        # Search by department name or employee name
         if search and search.lower() not in department_name.lower():
             employees = employees.filter(name__icontains=search)
 
-        employee_data = list(employees.values("id", "name", "designation"))
+        employee_data = [
+            {
+                "id": employee.id,
+                "name": employee.name,
+                "designation": employee.designation,
+                "profile_image": EmployeeProfileImageField().to_representation(
+                    employee.profile_image
+                ),
+            }
+            for employee in employees[:4]
+        ]
 
-        # Skip departments that don't match the search
         if search and not employee_data:
             continue
 
@@ -2007,9 +2303,10 @@ def all_departments(request):
             {
                 "department": department_name,
                 "members_count": item["members_count"],
-                "employees": employee_data[:4],
+                "employees": employee_data,
                 "view_all_url": (
-                    "/api/employees/departments/" f"{department_name}/employees/"
+                    "/api/employees/departments/"
+                    f"{department_name}/employees/"
                 ),
             }
         )
@@ -2021,7 +2318,6 @@ def all_departments(request):
         }
     )
 
-
 # --------------------------------------------------
 # VIEW ALL EMPLOYEES IN ONE DEPARTMENT
 # --------------------------------------------------
@@ -2029,18 +2325,22 @@ def all_departments(request):
 
 @api_view(["GET"])
 def department_employees(request, department_name):
-    employees = Employees.objects.filter(department__iexact=department_name).order_by(
-        "name"
-    )
+    employees = Employees.objects.filter(
+        department__iexact=department_name
+    ).order_by("name")
 
-    data = list(
-        employees.values(
-            "id",
-            "name",
-            "designation",
-            "department",
-        )
-    )
+    data = [
+        {
+            "id": employee.id,
+            "name": employee.name,
+            "designation": employee.designation,
+            "department": employee.department,
+            "profile_image": EmployeeProfileImageField().to_representation(
+                employee.profile_image
+            ),
+        }
+        for employee in employees
+    ]
 
     if not data:
         return Response(
@@ -2165,3 +2465,58 @@ def payroll_export(request):
         )
 
     return response
+
+@api_view(["GET", "POST"])
+@permission_classes([IsAuthenticated])
+def leave_comments(request, leave_id):
+
+    leave = get_object_or_404(EmployeeLeave, id=leave_id)
+
+    if request.method == "GET":
+
+        comments = leave.comments.select_related("employee").all()
+
+        return Response([
+            {
+                "id": item.id,
+                "employee_name": item.employee.name,
+                "comment": item.comment,
+                "created_at": item.created_at,
+            }
+            for item in comments
+        ])
+
+    employee = get_current_employee(request)
+
+    if not employee:
+        return Response(
+            {"error": "Employee profile not found."},
+            status=status.HTTP_404_NOT_FOUND
+        )
+
+    comment_text = request.data.get("comment", "").strip()
+
+    if not comment_text:
+        return Response(
+            {"error": "Comment is required."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    comment = LeaveComment.objects.create(
+        leave=leave,
+        employee=employee,
+        comment=comment_text
+    )
+
+    return Response(
+        {
+            "message": "Comment added successfully.",
+            "comment": {
+                "id": comment.id,
+                "employee_name": employee.name,
+                "comment": comment.comment,
+                "created_at": comment.created_at,
+            }
+        },
+        status=status.HTTP_201_CREATED
+    )

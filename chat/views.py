@@ -9,6 +9,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from employees.models import Employees
+from chat.models import CallSession
 from .models import (
     Conversation,
     ConversationParticipant,
@@ -489,6 +490,7 @@ def manage_group_participants(request, conversation_id):
         status=status.HTTP_200_OK,
     )
 
+
 @api_view(["PATCH"])
 @permission_classes([IsAuthenticated])
 def change_group_role(request, conversation_id):
@@ -550,20 +552,18 @@ def change_group_role(request, conversation_id):
         )
 
     if participant.role == new_role:
-       participant.save(update_fields=["role"])
-    
+        participant.save(update_fields=["role"])
+
     if new_role == "ADMIN":
         activity_action = "ADMIN_PROMOTED"
         activity_description = (
-            f"{current_employee.name} made "
-            f"{participant.employee.name} an admin"
-    )
+            f"{current_employee.name} made " f"{participant.employee.name} an admin"
+        )
     else:
         activity_action = "ADMIN_DEMOTED"
         activity_description = (
-            f"{current_employee.name} removed "
-            f"{participant.employee.name} as admin"
-    )
+            f"{current_employee.name} removed " f"{participant.employee.name} as admin"
+        )
 
     create_chat_activity(
         conversation=conversation,
@@ -571,7 +571,7 @@ def change_group_role(request, conversation_id):
         target_user=participant.employee,
         action=activity_action,
         description=activity_description,
-)
+    )
 
     return Response(
         {
@@ -644,13 +644,13 @@ def leave_group(request, conversation_id):
 
     participant.left_at = timezone.now()
     participant.save(update_fields=["left_at"])
-    
+
     create_chat_activity(
-    conversation=conversation,
-    actor=current_employee,
-    action="MEMBER_LEFT",
-    description=f"{current_employee.name} left the group",
-)
+        conversation=conversation,
+        actor=current_employee,
+        action="MEMBER_LEFT",
+        description=f"{current_employee.name} left the group",
+    )
 
     return Response(
         {
@@ -727,22 +727,22 @@ def update_group_details(request, conversation_id):
 
     if group_name is not None and old_group_name != conversation.group_name:
         create_chat_activity(
-        conversation=conversation,
-        actor=current_employee,
-        action="GROUP_NAME_CHANGED",
-        description=(
-            f"{current_employee.name} changed the group name "
-            f"to {conversation.group_name}"
-        ),
-    )
+            conversation=conversation,
+            actor=current_employee,
+            action="GROUP_NAME_CHANGED",
+            description=(
+                f"{current_employee.name} changed the group name "
+                f"to {conversation.group_name}"
+            ),
+        )
 
     if group_image:
         create_chat_activity(
-        conversation=conversation,
-        actor=current_employee,
-        action="GROUP_IMAGE_CHANGED",
-        description=f"{current_employee.name} changed the group icon",
-    )
+            conversation=conversation,
+            actor=current_employee,
+            action="GROUP_IMAGE_CHANGED",
+            description=f"{current_employee.name} changed the group icon",
+        )
     serializer = ConversationSerializer(
         conversation,
         context={"request": request},
@@ -798,6 +798,7 @@ def delete_group(request, conversation_id):
         {"message": "Group deleted successfully", "conversation_id": conversation.id},
         status=status.HTTP_200_OK,
     )
+
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
@@ -901,7 +902,7 @@ def send_message(request):
 
             # Save uploaded attachments
 
-# Save uploaded attachments
+        # Save uploaded attachments
         for uploaded_file in uploaded_files:
 
             mime_type = uploaded_file.content_type or ""
@@ -914,7 +915,15 @@ def send_message(request):
                 file_type = "VIDEO"
 
             elif mime_type.startswith("audio/") or file_extension in [
-                "mp3", "wav", "ogg", "oga", "opus", "webm", "m4a", "aac", "mp4"
+                "mp3",
+                "wav",
+                "ogg",
+                "oga",
+                "opus",
+                "webm",
+                "m4a",
+                "aac",
+                "mp4",
             ]:
                 file_type = "AUDIO"
 
@@ -929,7 +938,6 @@ def send_message(request):
                 file_size=uploaded_file.size,
                 mime_type=mime_type,
             )
-
 
             conversation.save()
 
@@ -954,6 +962,7 @@ def send_message(request):
             },
             status=status.HTTP_400_BAD_REQUEST,
         )
+
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
@@ -1034,30 +1043,53 @@ def conversation_messages(request, conversation_id):
 
     serializer = MessageSerializer(messages, many=True)
     activities = (
-    ChatActivity.objects.filter(conversation=conversation)
-    .select_related("actor", "target_user")
-    .order_by("created_at", "id")
-)
+        ChatActivity.objects.filter(conversation=conversation)
+        .select_related("actor", "target_user")
+        .order_by("created_at", "id")
+    )
 
     activities_data = [
-    {
-        "id": activity.id,
-        "action": activity.action,
-        "description": activity.description,
-        "actor_id": activity.actor_id,
-        "actor_name": (
-            activity.actor.name if activity.actor else None
-        ),
-        "target_user_id": activity.target_user_id,
-        "target_user_name": (
-            activity.target_user.name
-            if activity.target_user
-            else None
-        ),
-        "created_at": activity.created_at.isoformat(),
-    }
-    for activity in activities
-]
+        {
+            "id": activity.id,
+            "action": activity.action,
+            "description": activity.description,
+            "actor_id": activity.actor_id,
+            "actor_name": (activity.actor.name if activity.actor else None),
+            "target_user_id": activity.target_user_id,
+            "target_user_name": (
+                activity.target_user.name if activity.target_user else None
+            ),
+            "created_at": activity.created_at.isoformat(),
+        }
+        for activity in activities
+    ]
+
+    # Fetch voice and video call history
+    call_sessions = (
+        CallSession.objects.filter(conversation=conversation)
+        .select_related("caller", "receiver")
+        .order_by("created_at", "id")
+    )
+
+    calls_data = [
+        {
+            "id": str(call.id),
+            "type": "CALL",
+            "call_type": call.call_type,
+            "status": call.status,
+            "caller_id": call.caller_id,
+            "caller_name": call.caller.name,
+            "receiver_id": call.receiver_id,
+            "receiver_name": (call.receiver.name if call.receiver else None),
+            "is_group_call": call.receiver_id is None,
+            "is_outgoing": call.caller_id == current_employee.id,
+            "created_at": call.created_at.isoformat(),
+            "accepted_at": (call.accepted_at.isoformat() if call.accepted_at else None),
+            "ended_at": (call.ended_at.isoformat() if call.ended_at else None),
+            "duration": call.duration,
+        }
+        for call in call_sessions
+    ]
 
     return Response(
         {
@@ -1069,6 +1101,8 @@ def conversation_messages(request, conversation_id):
             "blocked_by_other": blocked_by_other,
             "messages": serializer.data,
             "activities": activities_data,
+            "calls": calls_data,
+            "total_calls": len(calls_data),
             "total_activities": len(activities_data),
         },
         status=status.HTTP_200_OK,
@@ -1788,12 +1822,11 @@ def message_reaction(request, message_id):
     # Add or update reaction
     emoji = request.data.get("emoji")
 
-    valid_emojis = [choice[0] for choice in MessageReaction.REACTION_CHOICES]
-
-    if emoji not in valid_emojis:
+    if not isinstance(emoji, str) or not emoji.strip() or len(emoji) > 64:
         return Response(
-            {"message": "Invalid emoji"}, status=status.HTTP_400_BAD_REQUEST
-        )
+            {"message": "Invalid emoji"},
+            status=status.HTTP_400_BAD_REQUEST,
+    )
 
     reaction, created = MessageReaction.objects.update_or_create(
         message=message, employee=current_employee, defaults={"emoji": emoji}
